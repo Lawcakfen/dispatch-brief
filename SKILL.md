@@ -1,7 +1,7 @@
 ---
 name: dispatch-brief
 description: Use when Hermes 当主 Agent 管执行方（派单 / 盯梢 / 验收 / 看板监管）。
-version: 2.0.0
+version: 2.3.0
 tags: [WorkBuddy, Codex, 主Agent, 派单, 验收, 项目监管, 看板]
 ---
 
