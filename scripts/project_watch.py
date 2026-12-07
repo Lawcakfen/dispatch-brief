@@ -1101,16 +1101,23 @@ def main():
                     _rec.sort(key=lambda x: -x[1])
                     _rows.append((_n, _rec))
             if _rows:
-                _rows.sort(key=lambda x: (-len(x[1]), x[0]))
+                # ★ 2026-12-06：改成「时间在前、按时间倒序」——
+                #   原来是按文件数排、项目名在前，看不出"谁刚动过"。主键换成该项目最新文件时间。
+                _rows = [(max(m for f, m in _rec), _n, _rec) for _n, _rec in _rows]
+                _rows.sort(key=lambda x: -x[0])
                 _lis = []
-                for _n, _rec in _rows:
+                for _newest, _n, _rec in _rows:
                     _top = _rec[:4]
+                    _ago = (_now.timestamp() - _newest) / 3600.0
+                    _ago_t = ("%.0f 分钟前" % (_ago * 60)) if _ago < 1 else ("%.1f 小时前" % _ago)
                     _parts = "、".join(
                         "%s %s" % (_html.escape(f),
                                    datetime.datetime.fromtimestamp(m).strftime("%m-%d %H:%M"))
                         for f, m in _top)
                     _more = "（共 %d 个）" % len(_rec) if len(_rec) > 4 else ""
-                    _lis.append('<li><b>%s</b>　%s%s</li>' % (_html.escape(_n), _parts, _more))
+                    _lis.append('<li><b>%s</b>　<span class="live-t">%s</span>　%s　%s%s</li>'
+                                % (datetime.datetime.fromtimestamp(_newest).strftime("%m-%d %H:%M"),
+                                   _ago_t, _html.escape(_n), _parts, _more))
                 _live = ('<div class="live"><b>★ 实时变动</b>'
                          '<span class="live-t">刚扫的 %s ｜ 最近 24 小时有变动的项目 %d 个</span>'
                          '<ul>%s</ul></div>'
@@ -1177,6 +1184,77 @@ def main():
                 r'<script type="application/json" id="pstate">.*?</script>',
                 '<script type="application/json" id="pstate">' + _ps_payload + '</script>',
                 new, count=1)
+        except Exception:
+            pass
+
+        # ★★★ 2026-12-06：卡片以 pstate 为准 + 未登记项目清单
+        #   病根：卡片只来自最新汇报段 → 项目安静两周就从看板蒸发（实测 42 个目录只显示 6 张卡）
+        #   做法：① pstate 里有状态的项目全部投影给页面（JS 里补齐成卡片）
+        #        ② 有目录但 pstate 没登记的，单列一块「未登记」（只列不判，等泽哥筛）
+        try:
+            _psv = load_pstate()
+            _md_text = read_file(os.path.join(ROOT, "_进度总表.md")) if hasattr(sys.modules[__name__], "read_file") else ""
+            _cards_now = set()
+            try:
+                _secs = list(_re.finditer(r"^##\s+(.+?汇报)\s*$", _md_text, _re.M))
+                if _secs:
+                    _tail = _md_text[_secs[-1].end():]
+                    for _ln in _tail.splitlines():
+                        if _re.match(r"^##\s", _ln):
+                            break
+                        if _ln.strip().startswith("-") and "｜" in _ln:
+                            _b = _ln.strip()[1:].strip()
+                            _ci = _b.find("：")
+                            _nm = _b[:_ci].strip() if _ci > 0 else _b[:20]
+                            if _nm.lower() in ("tmp", "temp") or "找不到匹配" in _b:
+                                continue
+                            _cards_now.add(_nm)
+            except Exception:
+                pass
+
+            def _norm(n):
+                return _re.sub(r"@[^@]*$", "", str(n)).strip()
+
+            _card_short = {_norm(x) for x in _cards_now}
+            _pstate_cards = {}
+            for _k, _v in (_psv or {}).items():
+                if not isinstance(_v, dict):
+                    continue
+                if (_v.get("stage") or "") == "已关闭":
+                    continue
+                if _norm(_k) in _card_short:
+                    continue
+                _pstate_cards[_k] = {kk: _v.get(kk, "") for kk in ("stage", "next", "blocker", "criterion", "note", "at")}
+
+            _unreg = []
+            try:
+                _dirs = [d for d in os.listdir(ROOT)
+                         if os.path.isdir(os.path.join(ROOT, d))
+                         and not d.startswith("_") and d.lower() not in ("tmp", "temp")]
+                _ps_short = {_norm(k) for k in (_psv or {})}
+                _today = datetime.datetime.now()
+                for _d in _dirs:
+                    if any(_d in k or _norm(k) == _d for k in (_psv or {})):
+                        continue
+                    _p = os.path.join(ROOT, _d)
+                    try:
+                        _mt = max([os.path.getmtime(os.path.join(_p, f)) for f in os.listdir(_p)] or [os.path.getmtime(_p)])
+                    except Exception:
+                        _mt = os.path.getmtime(_p)
+                    _dt = datetime.datetime.fromtimestamp(_mt)
+                    _unreg.append({"name": _d,
+                                   "mtime": _dt.strftime("%Y-%m-%d"),
+                                   "days": (_today - _dt).days})
+                _unreg.sort(key=lambda r: r["days"])
+            except Exception:
+                pass
+
+            for _sid, _payload in (("pstate-cards", _pstate_cards), ("unreg-data", {"rows": _unreg})):
+                _js = json.dumps(_payload, ensure_ascii=False).replace("</", "<\\/")
+                new = _re.sub(r'<script type="application/json" id="%s">.*?</script>' % _sid,
+                              '<script type="application/json" id="%s">%s</script>' % (_sid, _js),
+                              new, count=1)
+            print("    · pstate 补卡 %d 个 ｜ 未登记目录 %d 个" % (len(_pstate_cards), len(_unreg)))
         except Exception:
             pass
 

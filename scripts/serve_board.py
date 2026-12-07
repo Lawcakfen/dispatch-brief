@@ -211,6 +211,42 @@ class Handler(BaseHTTPRequestHandler):
                 res = {"ok": False, "out": "参数错误：%s" % e}
             self._send(200, json.dumps(res, ensure_ascii=False), "application/json; charset=utf-8")
             return
+        if p in ("/stage", "/api/stage"):
+            # ★ 2026-12-06：卡片上的「⏸ 暂停 / ▶ 恢复」按钮 → 真写 pstate.json（不是 localStorage）
+            #   body: {"name": "C盘整理@Workbuddy", "stage": "暂停", "next": "可选：为什么暂停"}
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode("utf-8") if n else "{}"
+                d = json.loads(raw or "{}")
+                name = (d.get("name") or "").strip()
+                stage = (d.get("stage") or "").strip()
+                if not name or not stage:
+                    res = {"ok": False, "out": "缺 name 或 stage"}
+                else:
+                    import project_watch as pw
+                    # ★★★ 合并而不是覆盖：只改 stage（+at），保留已有的 next/blocker/criterion/note/goal。
+                    #   否则点一次「暂停」会把「下一步 / 验收判据」全清成「无」——2026-12-06 实测踩到。
+                    _cur = (pw.load_pstate() or {})
+                    _cur = _cur.get("projects", _cur)
+                    _old = _cur.get(name) or {}
+                    fields = {
+                        "stage": stage,
+                        "next": d.get("next") or _old.get("next") or "",
+                        "blocker": d.get("blocker") or _old.get("blocker") or "",
+                        "criterion": d.get("criterion") or _old.get("criterion") or "",
+                        "note": d.get("note") or _old.get("note") or "",
+                    }
+                    ok, out = pw.set_pstate(name, fields)
+                    res = {"ok": ok, "out": str(out)}
+                    if ok:
+                        try:
+                            res["rebuild"] = do_refresh()
+                        except Exception as _e:
+                            res["rebuild"] = {"ok": False, "out": str(_e)}
+            except Exception as e:
+                res = {"ok": False, "out": "参数错误：%s" % e}
+            self._send(200, json.dumps(res, ensure_ascii=False), "application/json; charset=utf-8")
+            return
         if p in ("/refresh", "/api/refresh"):
             self._send(200, json.dumps(do_refresh(), ensure_ascii=False), "application/json; charset=utf-8")
             return
