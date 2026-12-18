@@ -44,10 +44,82 @@ JUDGE_TIMES = os.path.join(ROOT, "_看板", "judge_times.json")
 #   这里是【当前快照】(每次覆盖)。两者用途不同，合在一起会互相破坏。
 #   字段固定：stage / next / blocker / criterion / note
 PSTATE = os.path.join(ROOT, "_看板", "pstate.json")
-STAGES = ("未开始", "开发中", "待验收", "已完成", "暂停", "已关闭")
+# ★★★ 2026-12-13：真源改成 Wiki/project-tracking/全局.md 的「项目」表（一份数据，两种看法）
+#   pstate.json 降级为缓存/回退：md 解析失败时仍能出卡片，不至于瞎
+MD_GLOBAL = os.path.normpath(os.path.join(ROOT, "..", "..", "Wiki", "project-tracking", "全局.md"))
+STAGES = ("未开始", "开发中", "待验收", "待补下一步", "已完成", "暂停", "已关闭")
+
+
+def load_from_md():
+    """解析 全局.md 的「项目」表。解析不到 → None（调用方回退 json 缓存）"""
+    try:
+        if not os.path.exists(MD_GLOBAL):
+            return None
+        txt = open(MD_GLOBAL, encoding="utf-8").read()
+        i = txt.find("## 项目")
+        if i < 0:
+            return None
+        rows = {}
+        for line in txt[i:].split("\n"):
+            s2 = line.strip()
+            if not s2.startswith("|"):
+                if rows:
+                    break
+                continue
+            cells = [c.strip() for c in s2.strip("|").split("|")]
+            if len(cells) < 6:
+                continue
+            if cells[0] in ("项目", "---") or not cells[0].replace("-", "").replace(":", "").strip():
+                continue
+            rows[cells[0]] = {
+                "stage": cells[1] or "未开始",
+                "next": cells[2] or "无",
+                "blocker": cells[3] or "无",
+                "criterion": cells[4] or "无",
+                "at": None if cells[5] in ("—", "-", "") else cells[5],
+            }
+        return rows or None
+    except Exception:
+        return None
+
+
+def _write_md_row(name, rec):
+    """在 全局.md 的「项目」表里更新/追加一行（原子写）"""
+    try:
+        lines = open(MD_GLOBAL, encoding="utf-8").read().split("\n")
+        start = next(i for i, l in enumerate(lines) if l.strip().startswith("## 项目"))
+        tbl = next((i for i in range(start, len(lines)) if lines[i].strip().startswith("|---")), None)
+        if tbl is None:
+            return False
+        end = tbl + 1
+        while end < len(lines) and lines[end].strip().startswith("|"):
+            end += 1
+        row = "| %s | %s | %s | %s | %s | %s |" % (
+            name, rec["stage"], rec["next"].replace("|", "／"), rec["blocker"].replace("|", "／"),
+            rec["criterion"].replace("|", "／"), rec["at"] or "—")
+        hit = None
+        for i in range(tbl + 1, end):
+            c = [x.strip() for x in lines[i].strip().strip("|").split("|")]
+            if c and c[0] == name:
+                hit = i
+                break
+        if hit is None:
+            lines.insert(end, row)
+        else:
+            lines[hit] = row
+        tmp = MD_GLOBAL + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write("\n".join(lines))
+        os.replace(tmp, MD_GLOBAL)
+        return True
+    except Exception:
+        return False
 
 
 def load_pstate():
+    md = load_from_md()
+    if md:
+        return md
     try:
         if os.path.exists(PSTATE):
             with open(PSTATE, encoding="utf-8") as f:
@@ -86,9 +158,17 @@ def set_pstate(name, fields):
         "note": (fields.get("note") or "").strip()[:120],
         "at": datetime.datetime.now().strftime("%m-%d %H:%M"),
     }
-    d[name] = rec
-    save_pstate(d)
-    return True, rec
+    # ★ 2026-12-13：先写真源（全局.md 的项目表），再写 json 缓存；
+    #   md 写成功才算成功 —— 否则返回 False，让调用方知道没落地（不报假绿）
+    if _write_md_row(name, rec):
+        try:
+            d = load_pstate()
+            d[name] = rec
+            save_pstate(d)
+        except Exception:
+            pass
+        return True, rec
+    return False, "写 全局.md 失败（文件不在，或缺「## 项目」表）"
 
 
 def _record_judge_time(name):
@@ -1186,6 +1266,19 @@ def main():
                 new, count=1)
         except Exception:
             pass
+
+        # ★★★ 2026-12-13：判断区数据（本周三件 / 在等 / 项目进度记录）来自 全局.md
+        #   页面只渲染，不存另一份；勾选与记一笔走 serve_board 的 /toggle、/note
+        try:
+            import board_md as _bmd
+            _wd = _bmd.read_all(MD_GLOBAL)
+            _wd_payload = json.dumps(_wd, ensure_ascii=False).replace("</", "<\\/")
+            new = _re.sub(
+                r'<script type="application/json" id="week-data">.*?</script>',
+                '<script type="application/json" id="week-data">' + _wd_payload + '</script>',
+                new, count=1)
+        except Exception as _e:
+            print("   ⚠ 判断区数据注入失败：%s" % _e)
 
         # ★★★ 2026-12-06：卡片以 pstate 为准 + 未登记项目清单
         #   病根：卡片只来自最新汇报段 → 项目安静两周就从看板蒸发（实测 42 个目录只显示 6 张卡）

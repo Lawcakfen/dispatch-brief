@@ -140,6 +140,15 @@ class Handler(BaseHTTPRequestHandler):
                 res = {"ok": False, "out": str(e), "suspects": [], "verified": [], "failed": []}
             self._send(200, json.dumps(res, ensure_ascii=False), "application/json; charset=utf-8")
             return
+        if p in ("/week-data", "/api/week-data"):
+            # ★ 2026-12-13：判断区实时数据（写完立刻能看见，不用等 index.html 重建）
+            try:
+                import board_md, project_watch as pw
+                d = board_md.read_all(pw.MD_GLOBAL)
+            except Exception as e:
+                d = {"week": [], "waiting": [], "notes": {}, "err": str(e)}
+            self._send(200, json.dumps(d, ensure_ascii=False), "application/json; charset=utf-8")
+            return
         if p in ("/refresh", "/api/refresh"):
             self._send(200, json.dumps(do_refresh(), ensure_ascii=False), "application/json; charset=utf-8")
             return
@@ -198,6 +207,76 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = self.path.split("?")[0]
+        if p in ("/toggle", "/api/toggle"):
+            # ★ 2026-12-13：判断区打勾（本周三件 / 在等）→ 写 全局.md
+            #   body: {"kind": "week"|"waiting", "idx": 0, "done": true}
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode("utf-8") if n else "{}"
+                d = json.loads(raw or "{}")
+                import board_md, project_watch as pw
+                kind = (d.get("kind") or "").strip()
+                idx = int(d.get("idx", -1))
+                want = bool(d.get("done"))
+                # toggle 是"翻转"，若目标状态与当前一致就不动
+                cur = board_md.read_all(pw.MD_GLOBAL)
+                arr = cur.get(kind) or []
+                if 0 <= idx < len(arr) and arr[idx].get("done") == want:
+                    ok, msg = True, "状态未变"
+                else:
+                    ok, msg = board_md.toggle(pw.MD_GLOBAL, kind, idx)
+                res = {"ok": bool(ok), "out": msg}
+            except Exception as e:
+                res = {"ok": False, "out": "参数错误：%s" % e}
+            self._send(200, json.dumps(res, ensure_ascii=False), "application/json; charset=utf-8")
+            return
+        if p in ("/note", "/api/note"):
+            # ★ 2026-12-13：记一笔 → 追加到 全局.md（事项子行 / 项目进度记录）
+            #   body: {"kind":"week"|"waiting"|"project", "target": idx|项目名, "text": "…"}
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode("utf-8") if n else "{}"
+                d = json.loads(raw or "{}")
+                import board_md, project_watch as pw
+                kind = (d.get("kind") or "").strip()
+                target = d.get("target")
+                text = (d.get("text") or "").strip()
+                ok, msg = board_md.add_note(pw.MD_GLOBAL, kind, target, text)
+                res = {"ok": bool(ok), "out": msg}
+            except Exception as e:
+                res = {"ok": False, "out": "参数错误：%s" % e}
+            self._send(200, json.dumps(res, ensure_ascii=False), "application/json; charset=utf-8")
+            return
+        if p in ("/note-edit", "/api/note-edit"):
+            # ★ 2026-12-13：编辑一条已记录的进度（保留原日期）
+            #   body: {"kind":"week"|"waiting"|"project", "target": idx|项目名, "idx": 记录序号, "text": "…"}
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode("utf-8") if n else "{}"
+                d = json.loads(raw or "{}")
+                import board_md, project_watch as pw
+                ok, msg = board_md.update_note(pw.MD_GLOBAL, (d.get("kind") or "").strip(),
+                                              d.get("target"), int(d.get("idx", -1)),
+                                              (d.get("text") or "").strip())
+                res = {"ok": bool(ok), "out": msg}
+            except Exception as e:
+                res = {"ok": False, "out": "参数错误：%s" % e}
+            self._send(200, json.dumps(res, ensure_ascii=False), "application/json; charset=utf-8")
+            return
+        if p in ("/next-done", "/api/next-done"):
+            # ★ 2026-12-13：卡片「这一步做完」→ 该项目 stage 改成「待补下一步」
+            #   body: {"name": "AI交流小组@WorkBuddy"}
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n).decode("utf-8") if n else "{}"
+                d = json.loads(raw or "{}")
+                import board_md, project_watch as pw
+                ok, msg = board_md.mark_project_next_done(pw.MD_GLOBAL, (d.get("name") or "").strip())
+                res = {"ok": bool(ok), "out": msg}
+            except Exception as e:
+                res = {"ok": False, "out": "参数错误：%s" % e}
+            self._send(200, json.dumps(res, ensure_ascii=False), "application/json; charset=utf-8")
+            return
         if p in ("/tick", "/api/tick"):
             # ★ 人工确认打勾（2026-11-20）
             #   body: {"project": "内容看板@WorkBuddy", "fp": "README 从 v5.1 重写到 v9（只改 "}
